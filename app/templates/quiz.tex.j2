@@ -1,0 +1,78 @@
+<#
+  LaTeX template for a quiz (exam class). Rendered by app/services/render.py.
+
+  Delimiters are changed so they do not clash with LaTeX braces:
+    << expr >>        print a value      (Jinja default: {{ expr }})
+    <% stmt %>        for / if / ...     (Jinja default: {% stmt %})
+    <# ... #   >     template comment, never appears in the output
+                      (written with a space here so this comment does not end early)
+
+  Variables passed in: quiz (app.schemas.quiz.Quiz), with_answers (bool),
+  choice_letters (str, "ABCDE").
+#>
+\documentclass[11pt]{exam}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{tikz}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+
+<% macro show_choice(part) %>
+  <% set ans_idx = choice_letters.index(part.answer) %>
+  \begin{choices}
+    <% for choice in part.choices %>
+      <% if loop.index0 == ans_idx %>
+        \CorrectChoice << choice >>
+      <% else %>
+        \choice << choice >>
+      <% endif %>
+    <% endfor %>
+  \end{choices}
+<% endmacro %>
+
+<% macro show_part(part, multiple_choice = False) %>
+  << part.prompt >>
+
+  <% if multiple_choice %>
+    << show_choice(part) >>
+  <% endif %>
+
+  \begin{solution}
+    Answer: << part.answer >>
+    
+    << part.solution >>
+  \end{solution}
+<% endmacro %>
+
+<% if with_answers %>
+\printanswers
+<% endif %>
+
+\begin{document}
+
+\begin{center}
+  {\Large\bfseries << quiz.title >>}
+\end{center}
+
+\begin{questions}
+<% for question in quiz.questions %>
+  \question << question.stem >>
+    <% if question.figure %>
+      << question.figure >>
+    <% endif %>
+    <% if question.parts|length == 1 %>
+      <% set part = question.parts[0] %>
+      << show_part(part, question.type == "multiple_choice") >>
+    <% else %>
+      \begin{parts}
+      <% for part in question.parts %>
+        \part << show_part(part, question.type == "multiple_choice") >>
+      <% endfor %>
+      \end{parts}
+    <% endif %>
+<% endfor %>
+\end{questions}
+
+\end{document}

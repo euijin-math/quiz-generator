@@ -31,16 +31,16 @@ def make_part(type="multiple_choice", **overrides) -> dict:
         part = {
             "prompt": "Find the probability of tossing 3 heads if you toss a fair coin 5 times.",
             "choices": None,
-            "answer": "5C3 0.5^3 0.5^2",
+            "answer": "$_5C_3 0.5^3 0.5^2$",
             "answer_value": "0.3125",
-            "solution": "In the binomial formula nCr p^r (1-p)^(n-r), p = 0.5, n = 5, r = 3",
+            "solution": "In the binomial formula $_nC_r p^r (1-p)^{(n-r)}$, $p = 0.5$, n = 5, r = 3",
         }
 
     elif type == "free_response":
         part = {
             "prompt": "Derive the binomial distribution formula",
             "choices": None,
-            "answer": "nCr p^r (1-p)^(n-r)",
+            "answer": "$_nC_r p^r (1-p)^{(n-r)}$",
             "answer_value": None,
             "solution": "Consider a binomial experiment whose outcomes are S and F. If you run this experiment for n times and you are interested in getting exactly r number of S and (n-r) number of F...",
         }
