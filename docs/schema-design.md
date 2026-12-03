@@ -49,6 +49,7 @@ no `\documentclass`, no environments that belong to the template.
 | 5 | Numeric tolerance **1e-4** by default, set in **our code**, not in the JSON | The model should not choose how strictly its own answer is checked. |
 | 6 | Free response: a **model solution** only, no rubric | Grading open answers stays with a human instructor; enough for this project's scope. |
 | 7 | No points, source pages, or time estimates for now | Not needed yet; easy to add later as optional fields. |
+| 8 | Render with the LaTeX **`exam`** class (not `article` + `amsmath` as in the original plan) | `\question` / `\part` / `\choice` / `solution` map almost 1:1 to the schema, and `\printanswers` switches the answer key on or off from the same data. Already compiled fine in week 2. |
 
 ## Validation rules (checked in code)
 
@@ -79,5 +80,3 @@ retry with the error message).
   (discriminated union on `type`), which puts these rules into the schema itself.
   Revisit if Claude often breaks them (and check how well structured outputs
   support `anyOf`).
-- Template: the plan says `article` + `amsmath`; week 2 used the `exam` class.
-  Decide on Tue when writing the template.
