@@ -42,7 +42,7 @@ def render_quiz(quiz: Quiz, *, with_answers: bool = False) -> str:
 #   uv run python -c "
 #   from app.schemas.quiz import Quiz
 #   from app.services.render import render_quiz
-#   from tests.test_schemas import make_question, make_part
+#   from tests.factories import make_part, make_question
 #   quiz = Quiz(title='Demo', questions=[
 #       make_question(),
 #       make_question(type='short_answer', parts=[make_part(type='short_answer')] * 2),
