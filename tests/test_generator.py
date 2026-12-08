@@ -1,21 +1,31 @@
-"""Unit tests for the prompt-building part of app/services/generator.py (week 2).
+"""Unit tests for app/services/generator.py.
 
-These tests never call the Claude API: they only check the text we WOULD send.
+These tests never call the Claude API: they check the request we WOULD send
+(week 2) and how we read the JSON that comes back (week 3, parse_quiz).
 That keeps them free, fast, and runnable in CI without an API key.
 
 Run with:  uv run pytest tests/test_generator.py -v
 """
 
-import pytest
-from anthropic.types import ContentBlockParam
+import json
 
-from app.services.generator import build_user_content, wrap_user_prompt
+import pytest
+from anthropic.types.beta import BetaRequestDocumentBlockParam, BetaTextBlockParam
+from pydantic import ValidationError
+
+from app.services.generator import (
+    GenerationError,
+    build_user_content,
+    parse_quiz,
+    wrap_user_prompt,
+)
+from tests.factories import CHOICE_LETTERS, make_part, make_question
 
 OPEN_TAG = "<user_instructions>"
 CLOSE_TAG = "</user_instructions>"
 
 
-def text_of(blocks: list[ContentBlockParam]) -> str:
+def text_of(blocks: list[BetaRequestDocumentBlockParam | BetaTextBlockParam]) -> str:
     block = blocks[1]
     assert block["type"] == "text"
     return block["text"]
@@ -97,3 +107,72 @@ def test_content_with_prompt_includes_wrapped_prompt():
     blocks = build_user_content(b"%PDF-fake", 5, "Focus on R code")
     assert "N = 5" in text_of(blocks)
     assert wrap_user_prompt("Focus on R code") in text_of(blocks)
+
+
+# --- parse_quiz (week 3, Thu) ------------------------------------------------
+#
+# parse_quiz(text, n) receives what Claude sends back: a JSON *string*.
+# So the tests build a quiz as a dict (with the factories), turn it into a
+# string with json.dumps, and pass that string in.
+
+
+def quiz_text(questions: list[dict]) -> str:
+    """Return the JSON text Claude would send for a quiz with these questions."""
+    return json.dumps({"title": "Demo", "questions": questions})
+
+
+@pytest.mark.parametrize("n", [1, 2, 3, 4, 5])
+def test_valid_quiz_with_n_questions_is_parsed(n):
+    questions = [make_question() for _ in range(n)]
+    text = quiz_text(questions)
+    quiz = parse_quiz(text, n)
+    assert len(quiz.questions) == n
+    assert quiz.questions[0].parts[0].answer == questions[0]["parts"][0]["answer"]
+
+
+@pytest.mark.parametrize(
+    ("n", "m", "expected"),
+    [
+        pytest.param(3, 4, "Expected 4 questions, but 3"),
+        pytest.param(4, 3, "Expected 3 questions, but 4"),
+    ],
+)
+def test_wrong_number_of_questions_raises_generation_error(n, m, expected):
+    questions = [make_question() for _ in range(n)]
+    text = quiz_text(questions)
+    with pytest.raises(GenerationError, match=expected):
+        parse_quiz(text, m)
+
+
+@pytest.mark.parametrize(
+    ("question_type", "parts", "expected"),
+    [
+        pytest.param(
+            "multiple_choice",
+            [make_part(type="multiple_choice", choices=None)],
+            "must be choices",
+        ),
+        pytest.param(
+            "short_answer",
+            [
+                make_part(
+                    type="short_answer",
+                    choices=[f"choice {letter}" for letter in CHOICE_LETTERS],
+                )
+            ],
+            "choices are not allowed",
+        ),
+    ],
+)
+def test_rule_violation_raises_validation_error(question_type, parts, expected):
+    question = make_question(type=question_type, parts=parts)
+    text = quiz_text(questions=[question])
+    with pytest.raises(ValidationError, match=expected):
+        parse_quiz(text, 1)
+
+
+def test_not_complete_json_raises_validation_error():
+    question = make_question()
+    text = quiz_text(questions=[question])
+    with pytest.raises(ValidationError, match="EOF while parsing"):
+        parse_quiz(text[: len(text) // 2], 1)

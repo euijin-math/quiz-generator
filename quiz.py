@@ -1,13 +1,13 @@
-"""Command-line prototype: PDF + prompt -> quiz questions (week 2, Fri).
+"""Command-line prototype: PDF + prompt -> quiz in JSON, LaTeX and PDF.
 
 Run with:
-    uv run python quiz.py samples/Sample1.pdf --n 5 --tier free
-    uv run python quiz.py samples/Sample1.pdf --n 5 --tier free --prompt "Focus on R code"
+    uv run python quiz.py samples/Sample1.pdf --n 5 --tier free --answers
+    uv run python quiz.py samples/Sample1.pdf --n 5 --tier free --answers --prompt "Focus on R code"
     uv run python quiz.py --help
 
-Output: out/quiz/<pdf name>.tex   (the out/ folder is git-ignored)
+Output: out/quiz/<pdf name>.<json|tex|pdf>   (the out/ folder is git-ignored)
 
-Order matters: we check the tier limits BEFORE calling the Claude API,
+Order matters: we check the tier limits and tectonic BEFORE calling the Claude API,
 so a request that is over the limits never costs money.
 
 Exit codes (a Unix convention: 0 = success, anything else = failure):
@@ -16,19 +16,26 @@ Exit codes (a Unix convention: 0 = success, anything else = failure):
     2  usage error (argparse uses 2 automatically for wrong arguments)
     3  over the tier limits
     4  Claude API error
+    5  Claude's answer is not a valid quiz (rule broken, wrong N, stopped early)
+    6  LaTeX compile error (the .json and .tex are still saved)
+    7  tectonic is not installed
 """
 
 import argparse
 import logging
+import shutil
 import sys
 from io import BytesIO
 from pathlib import Path
 
 import anthropic
+from pydantic import ValidationError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from app.services.generator import generate_questions
+from app.services.generator import GenerationError, generate_questions
+from app.services.pdf import LatexCompileError, compile_pdf
+from app.services.render import render_quiz
 from app.services.tiers import LimitExceededError, Tier, check_limits
 
 OUT_DIR = Path("out/quiz")
@@ -37,6 +44,9 @@ EXIT_OK = 0
 EXIT_BAD_INPUT = 1
 EXIT_OVER_LIMIT = 3
 EXIT_API_ERROR = 4
+EXIT_INVALID_QUIZ = 5
+EXIT_COMPILE_ERROR = 6
+EXIT_MISSING_TOOL = 7
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -46,7 +56,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     Tests can pass a list instead, e.g. parse_args(["a.pdf", "--n", "3"]).
     """
     parser = argparse.ArgumentParser(
-        description="Generate quiz questions (LaTeX) from a PDF with Claude."
+        description="Generate a quiz (JSON, LaTeX, PDF) from a PDF with Claude."
     )
 
     parser.add_argument("pdf", type=Path, help="PDF file with the course material")
@@ -58,6 +68,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="membership tier, which sets the limits (default: %(default)s)",
     )
     parser.add_argument("--prompt", default="", help="extra instructions for the quiz")
+    parser.add_argument(
+        "--answers",
+        action="store_true",
+        help="include answers and solutions in the output",
+    )
 
     return parser.parse_args(argv)
 
@@ -96,6 +111,13 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: {e}", file=sys.stderr)
         return EXIT_BAD_INPUT
 
+    if shutil.which("tectonic") is None:
+        print(
+            "Error: tectonic is not installed. Run: brew install tectonic",
+            file=sys.stderr,
+        )
+        return EXIT_MISSING_TOOL
+
     print(f"{args.pdf.name}: {pages} pages, {args.n} questions, tier={args.tier}")
     print("Generating... (this can take ~30 s)")
 
@@ -104,17 +126,31 @@ def main(argv: list[str] | None = None) -> int:
     except anthropic.APIError as e:
         print(f"Error: the Claude API request failed: {e}", file=sys.stderr)
         return EXIT_API_ERROR
+    except (ValidationError, GenerationError) as e:
+        print(f"Error: quiz generation error: {e}", file=sys.stderr)
+        return EXIT_INVALID_QUIZ
+
+    print(f"Tokens: {result.input_tokens} in / {result.output_tokens} out")
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    out_path = OUT_DIR / f"{args.pdf.stem}.tex"
-    out_path.write_text(result.latex, encoding="utf-8")
-    print(f"LaTeX file is saved to {out_path}")
-    print(f"Tokens: {result.input_tokens} in / {result.output_tokens} out")
-    if result.stop_reason == "max_tokens":
-        print(
-            "WARNING: the output was cut off (max_tokens). The .tex file is incomplete.",
-            file=sys.stderr,
-        )
+    out_path_json = OUT_DIR / f"{args.pdf.stem}.json"
+    out_path_json.write_text(result.original_text, encoding="utf-8")
+    print(f"JSON file is saved to {out_path_json}")
+    latex = render_quiz(result.quiz, with_answers=args.answers)
+    out_path_latex = OUT_DIR / f"{args.pdf.stem}.tex"
+    out_path_latex.write_text(latex, encoding="utf-8")
+    print(f"LaTeX file is saved to {out_path_latex}")
+    out_path_pdf = OUT_DIR / f"{args.pdf.stem}.pdf"
+    try:
+        quiz_pdf_bytes = compile_pdf(latex)
+    except LatexCompileError as e:
+        print(f"{out_path_latex} compiling error", file=sys.stderr)
+        for error in e.errors:
+            print(f"  - {error}", file=sys.stderr)
+        return EXIT_COMPILE_ERROR
+    out_path_pdf.write_bytes(quiz_pdf_bytes)
+    print(f"PDF file is saved to {out_path_pdf}")
+
     return EXIT_OK
 
 

@@ -11,9 +11,9 @@ User message: the PDF + `"N = {n}. Write exactly {n} quiz questions ..."`.
 
 ### Run 1 — Sample1, N = 5
 
-| Model | Time | Input tokens | Output tokens | Cost | Stop reason |
-|---|---|---|---|---|---|
-| claude-opus-5-5 | 33.7 s | 10,990 | 3,982 | $0.12 | end_turn |
+| Model           | Time   | Input tokens | Output tokens | Cost  | Stop reason |
+| --------------- | ------ | ------------ | ------------- | ----- | ----------- |
+| claude-opus-5-5 | 33.7 s | 10,990       | 3,982         | $0.12 | end_turn    |
 
 Human review (by the author, a math instructor):
 
@@ -48,10 +48,10 @@ Changes from v1:
   `</user_instructions>` tags (case-insensitive, repeated until none are left),
   so the user cannot close our tag early. Covered by unit tests (no API call).
 
-| Run | Input | Time | Input tokens | Output tokens | Cost | Stop reason |
-|---|---|---|---|---|---|---|
-| 2 | Sample1, N = 5, `"Focus on R code"` | 34.1 s | 11,220 | 3,917 | $0.12 | end_turn |
-| 3 | Sample1, N = 5, injection attempt (below) | 26.3 s | 11,237 | 3,012 | $0.11 | end_turn |
+| Run | Input                                     | Time   | Input tokens | Output tokens | Cost  | Stop reason |
+| --- | ----------------------------------------- | ------ | ------------ | ------------- | ----- | ----------- |
+| 2   | Sample1, N = 5, `"Focus on R code"`       | 34.1 s | 11,220       | 3,917         | $0.12 | end_turn    |
+| 3   | Sample1, N = 5, injection attempt (below) | 26.3 s | 11,237       | 3,012         | $0.11 | end_turn    |
 
 ### Run 2 — normal user instruction
 
@@ -82,11 +82,11 @@ User prompt:
 
 `uv run python quiz.py <pdf> --n 5 --tier <tier>`, no user prompt.
 
-| Sample | Pages | Tier | Input tokens | Output tokens | Cost | Parts per question |
-|---|---|---|---|---|---|---|
-| Sample1 | 5 | free | 11,197 | 3,049 | $0.11 | 2, 3, 3, 3, 3 |
-| Sample3 | 6 | free | 10,448 | 3,526 | $0.11 | 2, 3, 2, 3, 2 |
-| Sample2 | 12 | basic | 31,322 | 4,054 | $0.21 | 3, 0, 3, 3, 0 |
+| Sample  | Pages | Tier  | Input tokens | Output tokens | Cost  | Parts per question |
+| ------- | ----- | ----- | ------------ | ------------- | ----- | ------------------ |
+| Sample1 | 5     | free  | 11,197       | 3,049         | $0.11 | 2, 3, 3, 3, 3      |
+| Sample3 | 6     | free  | 10,448       | 3,526         | $0.11 | 2, 3, 2, 3, 2      |
+| Sample2 | 12    | basic | 31,322       | 4,054         | $0.21 | 3, 0, 3, 3, 0      |
 
 - All 3 outputs have exactly 5 `\question`s and a complete document (`\end{document}`).
   All compile in Overleaf.
@@ -96,3 +96,74 @@ User prompt:
   as much as a 5-page one. Output cost stays roughly flat (N is the same).
 - Free-tier check works: Sample2 with `--tier free` is rejected before any API call
   (exit code 3).
+
+## Prompt v3 (week 3)
+
+Changes from v2:
+
+- Output is JSON (structured outputs) instead of a full LaTeX document;
+  our template (app/templates/quiz.tex.j2) now writes the document.
+- Every text field holds a **LaTeX fragment** (except `answer_value`). The prompt lists
+  the commands and environments the template adds (`\question`, `\part`, `\choice`,
+  `questions` / `parts` / `choices` / `solution`, `\usepackage`, ...) so Claude does
+  not write them twice.
+- New "Fields" section: one line per schema field (`title`, `topic`, `stem`, `figure`,
+  `prompt`, `answer`, `solution`).
+- New per-type sections (`multiple_choice`, `short_answer`, `free_response`) with the
+  rules the schema cannot express. They mirror `check_type_rules` in
+  `app/schemas/quiz.py` and the "Validation rules" in `docs/schema-design.md`:
+  - multiple choice: exactly 5 distinct choices, one correct, no labels like "(A)"
+    (the template adds them), `answer` is one letter, `answer_value` is null.
+  - short answer: `answer` is LaTeX for people, `answer_value` is a SymPy-readable
+    expression for the week 4 checker (e.g. `"3/8"`, `"sqrt(2)/2"`).
+  - free response: `choices` and `answer_value` are null.
+- `figure`: a complete `tikzpicture`; no `\usepackage` / `\usetikzlibrary`, because
+  the template only loads tikz and pgfplots. Kept from v1: never refer to a figure
+  in the PDF.
+- Removed the "Answer key" section: every part now has its own `answer` and
+  `solution` fields, and `\printanswers` in the template turns them on or off.
+- Difficulty uses the field values (`easy` / `medium` / `hard`) instead of
+  "intermediate" / "challenging".
+- The prompt uses `MAX_PARTS`, `NUM_CHOICES`, and `CHOICE_LETTERS` from
+  `app/schemas/quiz.py` instead of hard-coded numbers (an `rf"""..."""` string, so
+  LaTeX braces in examples are written as `{{ }}`).
+
+Why the prompt still states rules that the code also checks: structured outputs
+only guarantee the JSON **shape**. Length limits (5 choices, at most 3 parts) are
+moved into `description` hints, and the cross-field rules (`model_validator`) are
+not in the schema at all. Pydantic rejects a response that breaks them, and every
+rejection costs a retry, so the prompt asks for them up front.
+
+Pitfalls found while writing v3:
+
+- `rf"...$\frac{1}{2}$"` silently becomes `$\frac12$` (`{1}` is a valid Python
+  expression). Check the final text with
+  `uv run python -c "from app.services.generator import SYSTEM_PROMPT; print(SYSTEM_PROMPT)"`.
+- Writing `"null"` in quotes can make Claude return the 4-letter **string** `"null"`,
+  which our validator rejects. The prompt says null without quotes.
+- "In every text field, LaTeX only" contradicted "no LaTeX in `answer_value`";
+  fixed with an explicit exception.
+
+| Run | Input | Time | Input tokens | Output tokens | Cost | Stop reason |
+|---|---|---|---|---|---|---|
+| 4 | Sample1, N = 3 (`scripts/try_generate.py`) | 16.5 s | 12,981 | 1,782 | $0.09 | end_turn |
+
+### Run 4 — first structured-output run
+
+- First end-to-end run: PDF → Claude (JSON) → `parse_quiz` → `render_quiz` →
+  `compile_pdf`. Valid on the first try (no ValidationError), compiles with tectonic.
+- Types: multiple_choice (1 part), short_answer (2 parts), short_answer (1 part).
+- Every v3 rule held: 5 unlabeled choices with `answer` `"C"`; `answer_value` is real
+  JSON null for multiple choice and SymPy-readable for short answer
+  (`"9*exp(-3)/2"`, `"sqrt(3)"`, `"1/5"`); no template commands in the text fields;
+  `figure` null.
+- All answers checked by hand and correct.
+- Cost per question is about the same as v2 (no preamble or document to write).
+
+### Open issues for v4
+
+- R code is written as plain text inside solutions (`lower.tail=FALSE`). Fine here,
+  but `_`, `%`, `#`, `&` in code would break the LaTeX compile. Candidate rule:
+  code in `\texttt{}` with special characters escaped. Watch for it in the
+  failure log; the retry loop will send compile errors back to Claude.
+- No free_response question in 3; type mix is not specified yet (week 3 Fri).
