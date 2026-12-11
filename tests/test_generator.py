@@ -14,7 +14,8 @@ from anthropic.types.beta import BetaRequestDocumentBlockParam, BetaTextBlockPar
 from pydantic import ValidationError
 
 from app.services.generator import (
-    GenerationError,
+    WrongQuestionCountError,
+    build_fix_message,
     build_user_content,
     parse_quiz,
     wrap_user_prompt,
@@ -137,10 +138,10 @@ def test_valid_quiz_with_n_questions_is_parsed(n):
         pytest.param(4, 3, "Expected 3 questions, but 4"),
     ],
 )
-def test_wrong_number_of_questions_raises_generation_error(n, m, expected):
+def test_wrong_number_of_questions_raises_wrong_count_error(n, m, expected):
     questions = [make_question() for _ in range(n)]
     text = quiz_text(questions)
-    with pytest.raises(GenerationError, match=expected):
+    with pytest.raises(WrongQuestionCountError, match=expected):
         parse_quiz(text, m)
 
 
@@ -176,3 +177,12 @@ def test_not_complete_json_raises_validation_error():
     text = quiz_text(questions=[question])
     with pytest.raises(ValidationError, match="EOF while parsing"):
         parse_quiz(text[: len(text) // 2], 1)
+
+
+def test_fix_message_puts_details_inside_error_tags():
+    details = "error line 1\nerror line 2"
+    message = build_fix_message(details)
+    content = message["content"]
+    assert message["role"] == "user"
+    assert isinstance(content, str)
+    assert f"<errors>\n{details}\n</errors>" in content

@@ -10,8 +10,10 @@ from dataclasses import dataclass
 import anthropic
 from anthropic import transform_schema
 from anthropic.types.beta import (
+    BetaMessageParam,
     BetaRequestDocumentBlockParam,
     BetaTextBlockParam,
+    BetaUserMessageParam,
 )
 
 from app.config import get_settings
@@ -144,23 +146,41 @@ class GenerationError(Exception):
     """Raised when Claude's response cannot be turned into a valid Quiz."""
 
 
+class WrongQuestionCountError(GenerationError):
+    """Raised when Claude's response has the wrong number of questions."""
+
+
+class StoppedEarlyError(GenerationError):
+    """Raised when Claude stops before finishing (e.g. refusal, max_tokens)."""
+
+    def __init__(self, stop_reason: str | None) -> None:
+        self.stop_reason = stop_reason
+        super().__init__(
+            f"Claude stopped early (stop_reason={stop_reason!r}). "
+            "If it is 'max_tokens', the JSON was cut off: raise MAX_TOKENS."
+        )
+
+
 def parse_quiz(text: str, n: int) -> Quiz:
     """Validate Claude's JSON text as a Quiz with exactly n questions."""
     quiz = Quiz.model_validate_json(text)
     if len(quiz.questions) != n:
-        raise GenerationError(f"Expected {n} questions, but {len(quiz.questions)}.")
+        raise WrongQuestionCountError(
+            f"Expected {n} questions, but {len(quiz.questions)}."
+        )
     return quiz
 
 
-def generate_questions(
-    pdf_bytes: bytes, n: int, user_prompt: str = ""
-) -> GenerationResult:
-    """Ask Claude for n questions about the PDF and return them as a Quiz.
+@dataclass(frozen=True)
+class Reply:
+    text: str
+    input_tokens: int
+    output_tokens: int
+    stop_reason: str | None
 
-    Claude answers in JSON that matches QUIZ_SCHEMA; parse_quiz validates it.
-    Raises GenerationError if Claude stops early or returns the wrong number of
-    questions, and pydantic.ValidationError if the JSON breaks a rule.
-    """
+
+def request_quiz(messages: list[BetaMessageParam]) -> Reply:
+    """Send one request to Claude and return what came back, unchecked."""
     settings = get_settings()
     client = anthropic.Anthropic(api_key=settings.anthropic_api_key.get_secret_value())
     with client.beta.messages.stream(
@@ -169,31 +189,65 @@ def generate_questions(
         system=SYSTEM_PROMPT,
         betas=["server-side-fallback-2026-07-01"],
         fallbacks="default",
-        messages=[
-            {
-                "role": "user",
-                "content": build_user_content(pdf_bytes, n, user_prompt),
-            }
-        ],
+        messages=messages,
         output_config={
             "format": {"type": "json_schema", "schema": QUIZ_SCHEMA},
             "effort": "medium",
         },
     ) as stream:
         response = stream.get_final_message()
-    if response.stop_reason != "end_turn":
-        raise GenerationError(
-            f"Claude stopped early (stop_reason={response.stop_reason!r}). "
-            "If it is 'max_tokens', then JSON was cut off: raise MAX_TOKENS."
-        )
-
     text = "".join(block.text for block in response.content if block.type == "text")
-    quiz = parse_quiz(text, n)
 
-    return GenerationResult(
-        quiz=quiz,
-        original_text=text,
+    return Reply(
+        text=text,
         input_tokens=response.usage.input_tokens,
         output_tokens=response.usage.output_tokens,
         stop_reason=response.stop_reason,
+    )
+
+
+def build_fix_message(details: str) -> BetaUserMessageParam:
+    """Return the user message that asks Claude to fix its previous answer."""
+    msg = (
+        "Your previous answer was rejected. The problems are listed below.\n"
+        "\n"
+        "<errors>\n"
+        f"{details}\n"
+        "</errors>\n"
+        "\n"
+        "Fix these problems and keep everything else the same.\n"
+        "Send the complete quiz again, not only the part that changed."
+    )
+
+    return {"role": "user", "content": msg}
+
+
+def generate_questions(
+    pdf_bytes: bytes, n: int, user_prompt: str = ""
+) -> GenerationResult:
+    """Ask Claude for n questions about the PDF and return them as a Quiz.
+
+    Claude answers in JSON that matches QUIZ_SCHEMA; parse_quiz validates it.
+    Raises StoppedEarlyError if Claude stops early or
+    WrongQuestionCountError if Claude returns the wrong number of questions,
+    and pydantic.ValidationError if the JSON breaks a rule.
+    """
+    messages: list[BetaMessageParam] = [
+        {
+            "role": "user",
+            "content": build_user_content(pdf_bytes, n, user_prompt),
+        }
+    ]
+    reply = request_quiz(messages=messages)
+    if reply.stop_reason != "end_turn":
+        raise StoppedEarlyError(reply.stop_reason)
+
+    quiz = parse_quiz(reply.text, n)
+
+    return GenerationResult(
+        quiz=quiz,
+        original_text=reply.text,
+        input_tokens=reply.input_tokens,
+        output_tokens=reply.output_tokens,
+        stop_reason=reply.stop_reason,
     )
