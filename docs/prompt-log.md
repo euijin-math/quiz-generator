@@ -147,6 +147,7 @@ Pitfalls found while writing v3:
 | Run | Input | Time | Input tokens | Output tokens | Cost | Stop reason |
 |---|---|---|---|---|---|---|
 | 4 | Sample1, N = 3 (`scripts/try_generate.py`) | 16.5 s | 12,981 | 1,782 | $0.09 | end_turn |
+| 5 | Sample1, N = 3 (`quiz.py --answers`, `make_quiz`) | — | 12,981 | 2,160 | — | end_turn |
 
 ### Run 4 — first structured-output run
 
@@ -159,6 +160,20 @@ Pitfalls found while writing v3:
   `figure` null.
 - All answers checked by hand and correct.
 - Cost per question is about the same as v2 (no preamble or document to write).
+
+### Run 5 — first run through the retry loop (`make_quiz`)
+
+- Same prompt (v3) and input as Run 4, now through `make_quiz`
+  (`app/services/pipeline.py`): up to 2 attempts, and parse / render / compile
+  errors are sent back to Claude in the same conversation.
+- Valid on the first attempt, so no retry happened. The retry paths are covered by
+  `tests/test_pipeline.py` with a fake Claude and a fake compiler.
+- Input tokens are exactly the same as Run 4 (12,981): the refactor sends the same
+  first request as `generate_questions` did.
+- Types: multiple_choice (1 part), short_answer (1 part), short_answer (2 parts).
+- All answers checked by hand and correct.
+- Time and cost were not recorded (`quiz.py` does not print them). Next time: run
+  it with `time`, and read the cost from the Console usage page.
 
 ### Open issues for v4
 

@@ -16,7 +16,8 @@ Exit codes (a Unix convention: 0 = success, anything else = failure):
     2  usage error (argparse uses 2 automatically for wrong arguments)
     3  over the tier limits
     4  Claude API error
-    5  Claude's answer is not a valid quiz (rule broken, wrong N, stopped early)
+    5  no valid quiz: still invalid after the retries (Claude's last answer is saved as .failed.json),
+       or Claude stopped early (refusal, max_tokens)
     6  LaTeX compile error (the .json and .tex are still saved)
     7  tectonic is not installed
 """
@@ -29,12 +30,12 @@ from io import BytesIO
 from pathlib import Path
 
 import anthropic
-from pydantic import ValidationError
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
-from app.services.generator import GenerationError, generate_questions
+from app.services.generator import GenerationError
 from app.services.pdf import LatexCompileError, compile_pdf
+from app.services.pipeline import AttemptsExhaustedError, make_quiz
 from app.services.render import render_quiz
 from app.services.tiers import LimitExceededError, Tier, check_limits
 
@@ -122,13 +123,25 @@ def main(argv: list[str] | None = None) -> int:
     print("Generating... (this can take ~30 s)")
 
     try:
-        result = generate_questions(pdf_bytes, args.n, args.prompt)
+        result = make_quiz(pdf_bytes, args.n, args.prompt)
+    except AttemptsExhaustedError as e:
+        OUT_DIR.mkdir(parents=True, exist_ok=True)
+        out_path_failed_json = OUT_DIR / f"{args.pdf.stem}.failed.json"
+        out_path_failed_json.write_text(e.last_text, encoding="utf-8")
+        print(f"Error: {e.details}", file=sys.stderr)
+        print(f"The failed JSON is saved to {out_path_failed_json}", file=sys.stderr)
+        return EXIT_INVALID_QUIZ
+    except GenerationError as e:
+        print(f"Error: quiz generation stopped: {e}", file=sys.stderr)
+        return EXIT_INVALID_QUIZ
     except anthropic.APIError as e:
         print(f"Error: the Claude API request failed: {e}", file=sys.stderr)
         return EXIT_API_ERROR
-    except (ValidationError, GenerationError) as e:
-        print(f"Error: quiz generation error: {e}", file=sys.stderr)
-        return EXIT_INVALID_QUIZ
+
+    if result.attempts > 1:
+        print(f"Fixed after {result.attempts} attempts. Errors sent back to Claude:")
+        for i, error in enumerate(result.fixes, start=1):
+            print(f"[{i}] {error}")
 
     print(f"Tokens: {result.input_tokens} in / {result.output_tokens} out")
 
