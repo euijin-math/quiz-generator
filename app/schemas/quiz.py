@@ -17,7 +17,7 @@ Pydantic docs (v2) — read these sections:
     Literal types: `from typing import Literal`, e.g. Literal["a", "b"]
 """
 
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -39,8 +39,12 @@ class Part(BaseModel):
     solution: Annotated[str, Field(min_length=1)]
 
 
+QuestionType = Literal["multiple_choice", "short_answer", "free_response"]
+QUESTION_TYPES = get_args(QuestionType)
+
+
 class Question(BaseModel):
-    type: Literal["multiple_choice", "short_answer", "free_response"]
+    type: QuestionType
     difficulty: Literal["easy", "medium", "hard"]
     topic: Annotated[str, Field(min_length=1)]
     stem: Annotated[str, Field(min_length=1)]

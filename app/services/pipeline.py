@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from anthropic.types.beta import BetaMessageParam
 from pydantic import ValidationError
 
-from app.schemas.quiz import Quiz
+from app.schemas.quiz import QuestionType, Quiz
 from app.services.generator import (
     GenerationError,
     StoppedEarlyError,
@@ -75,6 +75,7 @@ def make_quiz(
     user_prompt: str = "",
     *,
     max_attempts: int = MAX_ATTEMPTS,
+    type_counts: dict[QuestionType, int] | None = None,
 ) -> QuizResult:
     """Ask Claude for a quiz and retry with error feedback until it compiles.
 
@@ -90,7 +91,10 @@ def make_quiz(
         {
             "role": "user",
             "content": build_user_content(
-                pdf_bytes=pdf_bytes, n=n, user_prompt=user_prompt
+                pdf_bytes=pdf_bytes,
+                n=n,
+                user_prompt=user_prompt,
+                type_counts=type_counts,
             ),
         }
     ]

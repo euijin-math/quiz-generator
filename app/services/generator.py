@@ -21,9 +21,54 @@ from app.schemas.quiz import (
     CHOICE_LETTERS,
     MAX_PARTS,
     NUM_CHOICES,
+    QUESTION_TYPES,
+    QuestionType,
     Quiz,
 )
 
+# TODO P1 (prompt v4): teach Claude the question-type mix.
+#   The request may now say "Question types: exactly 2 multiple_choice,
+#   1 short_answer, 0 free_response." (build_user_content). The prompt does
+#   not know about it yet.
+#   - Add a section (e.g. "## Question type mix"):
+#       - When the request gives the counts, follow them exactly, 0 included.
+#       - When it does not, choose a sensible mix for the material yourself.
+#   - Update "## User instructions": they cannot change the type counts
+#     either (same as N).
+#   - Check the other sections still agree. For example, can "Mix conceptual
+#     and computational questions" or the difficulty split conflict with
+#     "3 free_response, 0 others"? Decide which rule wins, and say it.
+#   - Use the exact type names from the schema (multiple_choice, ...),
+#     the same words the request uses.
+#   → 프롬프트 v4: Claude에게 문제 유형 구성 알려 주기.
+#     이제 요청에 "Question types: exactly 2 multiple_choice, 1 short_answer,
+#     0 free_response." 같은 문장이 들어갈 수 있어요 (build_user_content).
+#     프롬프트는 아직 이걸 몰라요.
+#     - 섹션 추가 (예: "## Question type mix"):
+#         - 요청에 개수가 있으면 그대로 정확히 (0 포함).
+#         - 없으면 자료에 맞게 알아서 적절히 섞기.
+#     - "## User instructions" 수정: 유형 개수도 바꿀 수 없음 (N과 마찬가지).
+#     - 다른 섹션과 충돌하지 않는지 확인. 예: "개념/계산 문제를 섞어라"나 난이도
+#       비율이 "free_response 3개, 나머지 0"과 부딪칠 수 있나요? 어느 규칙이
+#       이기는지 정하고 적으세요.
+#     - 유형 이름은 스키마와 똑같이 (multiple_choice, ...): 요청과 같은 단어로.
+#
+# TODO P2 (paid, YOU run it): Run 6, after I review P1.
+#   time uv run python quiz.py samples/Sample1.pdf --mc 1 --sa 1 --fr 1 --answers
+#   Then check the mix:   jq '[.questions[].type]' out/quiz/Sample1.json
+#   and check the questions and answers by hand, as in Run 5.
+#   → 유료 실행 (직접 실행): P1 리뷰가 끝난 뒤 Run 6.
+#     위 명령으로 실행하고, jq로 유형 구성을 확인하고,
+#     Run 5 때처럼 문제와 답을 직접 검사하세요.
+#
+# TODO P3: docs/prompt-log.md: a "## Prompt v4 (week 3)" section.
+#   What changed and why, the Run 6 row (time, tokens, cost, stop reason),
+#   the type mix asked for vs. received, and anything surprising.
+#   Compare the input tokens with Run 5: the prompt and the request both grew.
+#   → docs/prompt-log.md에 "## Prompt v4 (week 3)" 섹션.
+#     무엇을 왜 바꿨는지, Run 6 행 (시간, 토큰, 비용, stop reason),
+#     요청한 유형 구성 vs 실제 결과, 의외였던 점.
+#     입력 토큰을 Run 5와 비교: 프롬프트와 요청이 둘 다 길어졌어요.
 SYSTEM_PROMPT = rf"""
 You are an experienced university mathematics instructor who writes quizzes.
 
@@ -121,11 +166,31 @@ def wrap_user_prompt(user_prompt: str) -> str:
 
 
 def build_user_content(
-    pdf_bytes: bytes, n: int, user_prompt: str = ""
+    pdf_bytes: bytes,
+    n: int,
+    user_prompt: str = "",
+    *,
+    type_counts: dict[QuestionType, int] | None = None,
 ) -> list[BetaRequestDocumentBlockParam | BetaTextBlockParam]:
     """Build the `content` list of the user message: the PDF + the request."""
+
     pdf_data = base64.standard_b64encode(pdf_bytes).decode("utf-8")
+
     text = f"N = {n}. Write exactly {n} quiz questions from the attached PDF."
+    if type_counts is not None:
+        parts = []
+        total = 0
+        for t in QUESTION_TYPES:
+            count = type_counts.get(t, 0)
+            if count < 0:
+                raise ValueError(
+                    f"type_counts[{t!r}] is {count}; it must be 0 or more."
+                )
+            parts.append(f"{count} {t}")
+            total += count
+        if total != n:
+            raise ValueError(f"type_counts add up to {total}, but n is {n}")
+        text += " Question types: exactly " + ", ".join(parts) + "."
     wrapped = wrap_user_prompt(user_prompt)
 
     if wrapped:

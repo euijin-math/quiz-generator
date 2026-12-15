@@ -4,6 +4,7 @@ Run with:
     uv run python quiz.py samples/Sample1.pdf --n 5 --tier free --answers
     uv run python quiz.py samples/Sample1.pdf --n 5 --tier free --answers --prompt "Focus on R code"
     uv run python quiz.py --help
+    uv run python quiz.py samples/Sample1.pdf --mc 2 --sa 2 --fr 1 --answers
 
 Output: out/quiz/<pdf name>.<json|tex|pdf>   (the out/ folder is git-ignored)
 
@@ -33,6 +34,7 @@ import anthropic
 from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 
+from app.schemas.quiz import QuestionType
 from app.services.generator import GenerationError
 from app.services.pdf import LatexCompileError, compile_pdf
 from app.services.pipeline import AttemptsExhaustedError, make_quiz
@@ -49,6 +51,8 @@ EXIT_INVALID_QUIZ = 5
 EXIT_COMPILE_ERROR = 6
 EXIT_MISSING_TOOL = 7
 
+DEFAULT_N = 5
+
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Read the command-line arguments.
@@ -59,9 +63,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Generate a quiz (JSON, LaTeX, PDF) from a PDF with Claude."
     )
-
     parser.add_argument("pdf", type=Path, help="PDF file with the course material")
-    parser.add_argument("--n", type=int, default=5, help="number of questions")
+    parser.add_argument("--n", type=int, default=None, help="number of questions")
+    parser.add_argument(
+        "--mc", type=int, default=None, help="Number of multiple choice questions"
+    )
+    parser.add_argument(
+        "--sa", type=int, default=None, help="Number of short answer questions"
+    )
+    parser.add_argument(
+        "--fr", type=int, default=None, help="Number of free response questions"
+    )
     parser.add_argument(
         "--tier",
         default="free",
@@ -86,10 +98,48 @@ def count_pages(pdf_bytes: bytes) -> int:
     return len(PdfReader(BytesIO(pdf_bytes)).pages)
 
 
+def resolve_counts(
+    n: int | None, mc: int | None, sa: int | None, fr: int | None
+) -> tuple[int, dict[QuestionType, int] | None]:
+    """Turn the CLI counts into (n, type_counts) for make_quiz.
+
+    Raises ValueError on bad input.
+    """
+    if all(x is None for x in (mc, sa, fr)):
+        if n is None:
+            return (DEFAULT_N, None)
+        return (n, None)
+
+    if any(x < 0 for x in (n, mc, sa, fr) if x is not None):
+        raise ValueError("Wrong input: the number of questions must be non-negative.")
+
+    mc, sa, fr = (0 if x is None else x for x in (mc, sa, fr))
+    total = mc + sa + fr
+    type_counts: dict[QuestionType, int] = {
+        "multiple_choice": mc,
+        "short_answer": sa,
+        "free_response": fr,
+    }
+
+    if n is None:
+        return (total, type_counts)
+
+    if n != total:
+        raise ValueError(
+            f"--mc/--sa/--fr add up to {total}, but --n is {n}. Unset types count as 0."
+        )
+    return (n, type_counts)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the CLI and return an exit code (0 = success)."""
     logging.getLogger("pypdf").setLevel(logging.ERROR)
     args = parse_args(argv)
+    try:
+        n, type_counts = resolve_counts(args.n, args.mc, args.sa, args.fr)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return EXIT_BAD_INPUT
 
     try:
         pdf_bytes = args.pdf.read_bytes()
@@ -102,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_BAD_INPUT
 
     try:
-        check_limits(args.tier, pages, args.n, args.prompt)
+        check_limits(args.tier, pages, n, args.prompt)
     except LimitExceededError as e:
         print(f"Error: request is over the {e.tier} tier limits:", file=sys.stderr)
         for violation in e.violations:
@@ -119,11 +169,16 @@ def main(argv: list[str] | None = None) -> int:
         )
         return EXIT_MISSING_TOOL
 
-    print(f"{args.pdf.name}: {pages} pages, {args.n} questions, tier={args.tier}")
+    type_counts_text = ""
+    if type_counts is not None:
+        type_counts_text = f" ({type_counts['multiple_choice']} multiple_choice, {type_counts['short_answer']} short_answer, {type_counts['free_response']} free_response)"
+    print(
+        f"{args.pdf.name}: {pages} pages, {n} questions{type_counts_text}, tier={args.tier}"
+    )
     print("Generating... (this can take ~30 s)")
 
     try:
-        result = make_quiz(pdf_bytes, args.n, args.prompt)
+        result = make_quiz(pdf_bytes, n, args.prompt, type_counts=type_counts)
     except AttemptsExhaustedError as e:
         OUT_DIR.mkdir(parents=True, exist_ok=True)
         out_path_failed_json = OUT_DIR / f"{args.pdf.stem}.failed.json"

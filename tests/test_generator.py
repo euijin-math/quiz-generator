@@ -110,6 +110,72 @@ def test_content_with_prompt_includes_wrapped_prompt():
     assert wrap_user_prompt("Focus on R code") in text_of(blocks)
 
 
+def test_type_counts_none_returns_same_text():
+    blocks1 = build_user_content(b"%PDF-fake", 5)
+    blocks2 = build_user_content(b"%PDF-fake", 5, type_counts=None)
+    assert text_of(blocks1) == text_of(blocks2)
+
+
+@pytest.mark.parametrize(
+    ("type_counts", "n", "expected"),
+    [
+        pytest.param(
+            {
+                "multiple_choice": 2,
+                "short_answer": 3,
+                "free_response": 1,
+            },
+            6,
+            ["2 multiple_choice", "3 short_answer", "1 free_response"],
+            id="all-types",
+        ),
+        pytest.param(
+            {
+                "short_answer": 4,
+                "free_response": 2,
+            },
+            6,
+            ["0 multiple_choice", "4 short_answer", "2 free_response"],
+            id="missing-type-is-0",
+        ),
+    ],
+)
+def test_type_counts_are_stated_for_every_type(type_counts, n, expected):
+    text = text_of(build_user_content(b"%PDF-fake", n, type_counts=type_counts))
+    for piece in expected:
+        assert piece in text
+
+
+@pytest.mark.parametrize(
+    ("type_counts", "n", "expected"),
+    [
+        pytest.param(
+            {
+                "multiple_choice": 2,
+                "short_answer": 3,
+                "free_response": 1,
+            },
+            5,
+            "add up to",
+            id="sum-mismatch",
+        ),
+        pytest.param(
+            {
+                "multiple_choice": -2,
+                "short_answer": 3,
+                "free_response": 1,
+            },
+            2,
+            "0 or more",
+            id="negative",
+        ),
+    ],
+)
+def test_invalid_type_counts_raise_value_error(type_counts, n, expected):
+    with pytest.raises(ValueError, match=expected):
+        build_user_content(b"%PDF-fake", n=n, type_counts=type_counts)
+
+
 # --- parse_quiz (week 3, Thu) ------------------------------------------------
 #
 # parse_quiz(text, n) receives what Claude sends back: a JSON *string*.
