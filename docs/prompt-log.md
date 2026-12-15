@@ -144,10 +144,10 @@ Pitfalls found while writing v3:
 - "In every text field, LaTeX only" contradicted "no LaTeX in `answer_value`";
   fixed with an explicit exception.
 
-| Run | Input | Time | Input tokens | Output tokens | Cost | Stop reason |
-|---|---|---|---|---|---|---|
-| 4 | Sample1, N = 3 (`scripts/try_generate.py`) | 16.5 s | 12,981 | 1,782 | $0.09 | end_turn |
-| 5 | Sample1, N = 3 (`quiz.py --answers`, `make_quiz`) | — | 12,981 | 2,160 | — | end_turn |
+| Run | Input                                             | Time   | Input tokens | Output tokens | Cost  | Stop reason |
+| --- | ------------------------------------------------- | ------ | ------------ | ------------- | ----- | ----------- |
+| 4   | Sample1, N = 3 (`scripts/try_generate.py`)        | 16.5 s | 12,981       | 1,782         | $0.09 | end_turn    |
+| 5   | Sample1, N = 3 (`quiz.py --answers`, `make_quiz`) | —      | 12,981       | 2,160         | —     | end_turn    |
 
 ### Run 4 — first structured-output run
 
@@ -182,3 +182,70 @@ Pitfalls found while writing v3:
   code in `\texttt{}` with special characters escaped. Watch for it in the
   failure log; the retry loop will send compile errors back to Claude.
 - No free_response question in 3; type mix is not specified yet (week 3 Fri).
+
+## Prompt v4 (week 3)
+
+Changes from v3:
+
+- The CLI can now set the question-type mix: `--mc`, `--sa`, `--fr`
+  (`resolve_counts` in `quiz.py`). `build_user_content` then adds one sentence to
+  the request, e.g. `Question types: exactly 1 multiple_choice, 1 short_answer,
+1 free_response.` Without the flags the request is unchanged from v3.
+- New "Question type mix" section:
+  - When the request gives the counts, follow them exactly, 0 included.
+  - When it does not, Claude chooses the mix, following any preference in the
+    user instructions (e.g. "only multiple choice").
+  - The counts come first; the content and difficulty guidance applies within them.
+- "User instructions": the type counts are added to what they cannot change
+  (with the output format and N).
+
+Why these choices:
+
+- The sentence in the request quotes its exact form (`"Question types: exactly ..."`),
+  so Claude does not have to guess which part of the request holds the counts.
+- Counts from the flags win over the user instructions, like N does. Without the
+  flags, a type preference in the instructions counts as quiz content, so a web
+  user can ask in plain words.
+- The counts are enforced by the prompt only for now (no code check after parsing).
+  The week 4 eval will measure how often the mix is wrong; add a check if needed.
+
+Pitfall found while writing v4: editing a rule by **adding** a new line next to the
+old one left two near-copies (one with the type counts, one without) and a rule
+with no condition ("choose a mix yourself") right after "follow the counts".
+Near-duplicate rules read as two different rules. Re-read the whole section after
+each edit (`git diff` helps).
+
+| Run | Input                                                 | Time   | Input tokens | Output tokens | Cost  | Stop reason |
+| --- | ----------------------------------------------------- | ------ | ------------ | ------------- | ----- | ----------- |
+| 6   | Sample1, `--mc 1 --sa 1 --fr 1` (`quiz.py --answers`) | 26.0 s | 13,121       | 2,675         | $0.11 | end_turn    |
+
+### Run 6 — first run with a fixed type mix
+
+- Asked for 1 / 1 / 1; got `["multiple_choice", "short_answer", "free_response"]`
+  (checked with `jq '[.questions[].type]' out/quiz/Sample1.json`).
+- Valid on the first attempt (no retry). All answers checked by hand and correct.
+- Difficulty: easy / medium / hard, one each.
+- Input tokens: +140 over Run 5 (12,981 → 13,121), about 1%: three prompt lines and
+  one request sentence. No real effect on cost.
+- Output tokens: +515 over Run 5. Likely cause: the free_response question has
+  3 parts and the longest solution (953 characters, vs 562 and 267 for the other
+  two). One run only, and output length varies between runs, so this is a
+  hypothesis, not a measurement.
+- R code is now wrapped in `\texttt{}` everywhere (14 snippets, e.g.
+  `\texttt{ppois(6, 2*3, lower.tail=FALSE)}`); in Runs 4–5 it was plain text.
+  The prompt does **not** ask for this: Claude did it on its own, so it may not
+  happen next time. None of the snippets had `_`, `%`, `#` or `&`, and `\texttt{}`
+  does not escape them, so the compile risk from v3 is still untested.
+- Time from `time` (`total`); cost from the Console usage page. $0.11 vs $0.09 for
+  Run 4: the difference is mostly the ~900 extra output tokens.
+
+### Open issues for v5
+
+- One correct mix is weak evidence. Week 4 eval: several mixes (e.g. `--fr 3`,
+  `--sa 4 --fr 1`, `--mc 0 --sa 2 --fr 1`) and several runs each, and count how
+  often the mix is wrong.
+- Still open from v3: special characters in R code (`_`, `%`, `#`, `&`) can break
+  the LaTeX compile. Run 6 used `\texttt{}` unprompted, but no snippet had a
+  special character. Candidate v5 rule: "Put code in `\texttt{}` and escape
+  `\_ \% \# \&`". Test it with a PDF whose code has these characters
+  (week 3 Sat, `docs/failure-log.md`).
