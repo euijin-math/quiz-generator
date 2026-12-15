@@ -247,5 +247,19 @@ each edit (`git diff` helps).
 - Still open from v3: special characters in R code (`_`, `%`, `#`, `&`) can break
   the LaTeX compile. Run 6 used `\texttt{}` unprompted, but no snippet had a
   special character. Candidate v5 rule: "Put code in `\texttt{}` and escape
-  `\_ \% \# \&`". Test it with a PDF whose code has these characters
-  (week 3 Sat, `docs/failure-log.md`).
+  `\_ \% \# \&`". Tested in week 3 Sat (Run 10, `docs/failure-log.md`): with
+  the special characters asked for on purpose, Claude escaped them all and it
+  compiled. Not urgent; the rule would still make plain-text code (Run 7) safe.
+- Layout (failure-log F-1): long code inside a sentence overflows the solution
+  box. Candidate rule: long code on its own line, and a line break after a code
+  block. Measure with the `Overfull \hbox` warnings in the tectonic log.
+- Figures: 0 in 18 questions (Runs 7–10). The `figure` rule says "if the
+  question **requires** a figure", which Claude reads as "only if it cannot be
+  solved without one". Candidate wording: draw one when it helps the student
+  understand the question (a region between curves, a distribution curve, a
+  geometric setup), but it must not give away the answer. Watch output tokens
+  and compile retries after the change.
+- Idea (bigger, week 8 candidate): a graph in the **solution** (e.g. the region
+  in an area problem). Today the only place for a figure is `question.figure`,
+  which shows in the question. Would need `Part.solution_figure` in the schema,
+  the template (inside `solution`), the prompt, and a render test.
